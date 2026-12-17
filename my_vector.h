@@ -158,3 +158,34 @@ void My_Vector<T>::assign(std::initializer_list<T> ilist)
     }
     m_size = count;
 }
+
+/*
+ * TODO
+ *
+ * 1. Small accessors (~20 min)
+ *    - capacity(), empty(), data(), front(), back()
+ *    - begin() / end() as raw pointers (range-for + <algorithm>)
+ *
+ * 2. Growth (~1 h)
+ *    - reserve(n), push_back(const T&), push_back(T&&), pop_back(), clear(), resize(n)
+ *    - Growth factor 2; handle capacity 0
+ *    - Edge case: v.push_back(v[0]) during reallocation
+ *      (reference into old buffer -> copy value before freeing)
+ *
+ * 3. Separate allocation from construction (~2 h)  <-- the important one
+ *    - Raw memory via ::operator new / std::allocator<T> instead of new T[n]
+ *    - Placement new (std::construct_at) / std::destroy_at, only on [0, size)
+ *    - std::uninitialized_copy / uninitialized_fill in ctors
+ *      (fixes leak when T's copy throws mid-construction)
+ *    - std::move_if_noexcept during reallocation
+ *    - Test with a type that has NO default ctor and counts ctor/dtor calls
+ *      (every construction must have exactly one destruction)
+ *
+ * 4. emplace_back (~30 min)
+ *    - Variadic template + std::forward, construct in place
+ *
+ * 5. Tests + ASan (~30 min)
+ *    - Rerun everything under -fsanitize=address,undefined
+ *
+ * Stretch: benchmark push_back of 1M ints vs std::vector, with/without reserve
+ */
