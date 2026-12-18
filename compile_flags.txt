@@ -1,0 +1,9 @@
+-std=c++20
+-Wall
+-Wextra
+-Wpedantic
+-Wconversion
+-Wsign-conversion
+-Wshadow
+-pedantic-errors
+-fsanitize=address,undefined
