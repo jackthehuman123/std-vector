@@ -1,5 +1,0 @@
-T satisfies:
-- Move assignable
-- Move constructible
-- Copy assignable
-- Copy constructible
