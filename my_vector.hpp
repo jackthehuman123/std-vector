@@ -7,6 +7,9 @@
 #include <cstddef>
 #include <string>
 #include <utility>
+#include <cassert>
+#include <limits>
+#include <new>
 
 template <typename T>
 class My_Vector
@@ -27,13 +30,24 @@ private:
 public:
 
     explicit My_Vector(size_type count, const T& value)
-        : m_arr{new T[count]}
-        , m_size{count}
-        , m_capacity{count}
+        : m_arr(nullptr)
+        , m_size(count)
+        , m_capacity(count)
     {
-        for (size_type i{}; i < count; ++i)
-        {
-            m_arr[i] = value;
+        void* raw = ::operator new(count * sizeof(T));
+        // `count * sizeof(T)` can overflow for a huge `count`
+        // check with `max_size()`, throw std::length_error if needed
+        m_arr = static_cast<T*>(raw);
+        size_type i{};
+        try {
+            for (; i < count; ++i) {
+                new (m_arr + i) T(value);
+            }
+        } catch (...) {
+            for (size_type j{i}; j > 0; --j)
+                m_arr[j - 1].~T();
+            ::operator delete(raw);
+            throw;
         }
     }
 
@@ -42,57 +56,97 @@ public:
     {}
 
     My_Vector(std::initializer_list<T> ilist)
-        : m_arr{new T[ilist.size()]}
-        , m_size{ilist.size()}
-        , m_capacity{ilist.size()}
+        : m_arr(nullptr)
+        , m_size(ilist.size())
+        , m_capacity(ilist.size())
     {
-        std::copy(ilist.begin(), ilist.end(), m_arr);
-    }
-
-    ~My_Vector() {
-        delete[] m_arr;
+        void* raw = ::operator new(ilist.size() * sizeof(T));
+        m_arr = static_cast<T*>(raw);
+        size_type i{};
+        try {
+            for (; i < m_size; ++i)
+                new (m_arr + i) T(*(ilist.begin() + i));
+        } catch (...) {
+            for (size_type j{i}; j > 0; --j)
+                m_arr[j - 1].~T();
+            ::operator delete(raw);
+            throw;
+        }
     }
 
     My_Vector(const My_Vector& other)
-        : m_arr{new T[other.m_capacity]}
-        , m_size{other.m_size}
-        , m_capacity{other.m_capacity} {
-        for (size_type i{}; i < other.m_size; ++i) {
-            m_arr[i] = other.m_arr[i];
+        : m_arr(nullptr)
+        , m_size(other.m_size)
+        , m_capacity(other.m_capacity)
+    {
+        void* raw = ::operator new(other.m_capacity * sizeof(T));
+        m_arr = static_cast<T*>(raw);
+        size_type i{};
+        try {
+            for (; i < other.m_size; ++i) {
+                new (m_arr + i) T(*(other.m_arr + i));
+            }
+        } catch (...) {
+            for (size_type j{i}; j > 0; --j)
+                m_arr[j - 1].~T();
+            ::operator delete(raw);
+            throw;
         }
+
     }
+
     My_Vector(My_Vector&& other) noexcept
-        : m_arr{other.m_arr}
-        , m_size{other.m_size}
-        , m_capacity{other.m_capacity} {
+        : m_arr(other.m_arr)
+        , m_size(other.m_size)
+        , m_capacity(other.m_capacity)
+    {
         other.m_arr = nullptr;
         other.m_size = 0;
         other.m_capacity = 0;
+    }
+
+    ~My_Vector() {
+        for (size_type i{m_size}; i > 0; --i)
+            m_arr[i - 1].~T();
+        ::operator delete(m_arr);
     }
 
     My_Vector& operator=(const My_Vector& other) {
         if (&other == this)
             return *this;
 
-        T* tmp = new T[other.m_capacity];
+        void* raw = ::operator new(other.m_capacity * sizeof(T));
+        T* tmp = static_cast<T*>(raw);
+        size_type i{};
+
         try {
-            std::copy(other.m_arr, other.m_arr + other.m_size, tmp);
+            for (; i < other.m_size; ++i)
+                new (tmp + i) T(*(other.m_arr + i));
         } catch (...) {
-            delete[] tmp;
+            for (size_type j{i}; j > 0; --j)
+                tmp[j - 1].~T();
+            ::operator delete(raw);
             throw;
         }
 
-        delete[] m_arr;
+        for (size_type l{}; l < m_size; ++l)
+            m_arr[l].~T();
+        ::operator delete(m_arr);
+
         m_arr = tmp;
         m_size = other.m_size;
         m_capacity = other.m_capacity;
         return *this;
     }
+
     My_Vector& operator=(My_Vector&& other) noexcept {
         if (&other == this)
             return *this;
 
-        delete[] m_arr;
+        for (size_type i{}; i < m_size; ++i)
+            m_arr[i].~T();
+        ::operator delete(m_arr);
+
         m_arr = other.m_arr;
         m_size = other.m_size;
         m_capacity = other.m_capacity;
@@ -156,24 +210,57 @@ public:
     constexpr void resize( size_type count );
     constexpr void resize( size_type count, const value_type& value );
 
+    constexpr size_type max_size() const noexcept {
+        return static_cast<size_type>(std::numeric_limits<std::ptrdiff_t>::max()) / sizeof(T);
+    }
+
+    template <class... Args>
+    constexpr reference emplace_back( Args&&... args);
 };
 
 template <typename T>
 void My_Vector<T>::assign(size_type count, const T& value) {
     if (count <= m_capacity) {
-        for (size_type i{}; i < count; ++i)
+        size_type live = std::min(count, m_size);
+
+        // Assign the anyways valid slots
+        for (size_type i{}; i < live; ++i)
             m_arr[i] = value;
+
+        if (count > m_size) {
+            // Try to build the remaining new slots
+            size_type i{m_size};
+            try {
+                for (; i < count; ++i)
+                    new (m_arr + i) T(value);
+            } catch (...) {
+                for (size_type j{i}; j > m_size; --j)
+                    m_arr[j - 1].~T();
+                throw;
+            }
+        }
+        else {
+            for (size_type i{m_size}; i > count; --i)
+                m_arr[i - 1].~T();
+        }
     }
     else {
-        T* new_arr = new T[count];
+        void* raw = ::operator new(count * sizeof(T));
+        T* new_arr = static_cast<T*>(raw);
+        size_type i{};
         try {
-            for (size_type i{}; i < count; ++i)
-                new_arr[i] = value;
+            for (; i < count; ++i)
+                new (new_arr + i) T(value);
         } catch (...) {
-            delete[] new_arr;
+            for (size_type j{i}; j > 0; --j)
+                new_arr[j - 1].~T();
+            ::operator delete(raw);
             throw;
         }
-        delete[] m_arr;
+
+        for (size_type l{}; l < m_size; ++l)
+            m_arr[l].~T();
+        ::operator delete(m_arr);
         m_arr = new_arr;
         m_capacity = count;
     }
@@ -183,19 +270,46 @@ void My_Vector<T>::assign(size_type count, const T& value) {
 template <typename T>
 void My_Vector<T>::assign(std::initializer_list<T> ilist) {
     size_type count{ilist.size()};
-    if (ilist.size() <= m_capacity)
-        std::copy(ilist.begin(), ilist.end(), m_arr);
+
+    if (count <= m_capacity) {
+        size_type live = std::min(m_size, count);
+
+        for (size_type i{}; i < live; ++i)
+            m_arr[i] = *(ilist.begin() + i);
+
+        if (count > m_size) {
+            size_type i{m_size};
+            try {
+                for (; i < count; ++i)
+                    new (m_arr + i) T(*(ilist.begin() + i));
+            } catch (...) {
+                for (size_type j{i}; j > m_size; --j)
+                    m_arr[j - 1].~T();
+                throw;
+            }
+        } else {
+            for (size_type i{m_size}; i > count; --i)
+                m_arr[i - 1].~T();
+        }
+    }
     else {
-        T* new_arr = new T[count];
+        void* raw = ::operator new(count * sizeof(T));
+        T* new_arr = static_cast<T*>(raw);
         size_type i{};
         try {
-            for (const T& x : ilist)
-                new_arr[i++] = x;
+            for (const T& x : ilist) {
+                new (new_arr + i) T(x);
+                i++;
+            }
         } catch (...) {
-            delete[] new_arr;
+            for (size_type j{i}; j > 0; --j)
+                new_arr[j - 1].~T();
+            ::operator delete (raw);
             throw;
         }
-        delete[] m_arr;
+        for (size_type l{}; l < m_size; ++l)
+            m_arr[l].~T();
+        ::operator delete(m_arr);
         m_arr = new_arr;
         m_capacity = count;
     }
@@ -203,24 +317,31 @@ void My_Vector<T>::assign(std::initializer_list<T> ilist) {
 }
 
 // Implement after push_back
-template <typename T>
-template <std::input_iterator InputIt>
-void My_Vector<T>::assign([[ maybe_unused ]] InputIt first, [[ maybe_unused ]] InputIt last) {
-}
+// template <typename T>
+// template <std::input_iterator InputIt>
+// void My_Vector<T>::assign([[ maybe_unused ]] InputIt first, [[ maybe_unused ]] InputIt last) {
+// }
 
 template <typename T>
 constexpr void My_Vector<T>::reserve(size_type new_cap) {
     if (new_cap > m_capacity) {
-        T* new_arr = new T[new_cap];
+        void* raw = ::operator new(new_cap * sizeof(T));
+        T* new_arr = static_cast<T*>(raw);
+        size_type i{};
         try {
-            for (size_type i{}; i < m_size; ++i)
-                new_arr[i] = std::move_if_noexcept(m_arr[i]);
+            for (; i < m_size; ++i)
+                new (new_arr + i) T(std::move_if_noexcept(m_arr[i]));
                 // If type T is uncopyable or move constructor of type T is noexcept, move, else copy.
         } catch (...) {
-            delete[] new_arr;
+            for (size_type j{i}; j > 0; --j)
+                new_arr[j - 1].~T();
+            ::operator delete(raw);
             throw;
         }
-        delete[] m_arr;
+
+        for (size_type l{}; l < m_size; ++l)
+            m_arr[l].~T();
+        ::operator delete(m_arr);
         m_arr = new_arr;
         m_capacity = new_cap;
     }
@@ -233,10 +354,10 @@ constexpr void My_Vector<T>::push_back( const T& value ) {
     if (m_size == m_capacity) {
         T tmp = value;
         reserve(m_capacity * 2);
-        m_arr[m_size] = tmp;
+        new (m_arr + m_size) T(tmp);
     }
     else
-        m_arr[m_size] = value;
+        new (m_arr + m_size) T(value);
     m_size++;
 }
 
@@ -245,26 +366,26 @@ constexpr void My_Vector<T>::push_back( T&& value ) {
     if (m_capacity == 0)
         reserve(1);
     if (m_size == m_capacity) {
-        T tmp = value;
+        T tmp = std::move(value);
         reserve(m_capacity * 2);
-        m_arr[m_size] = std::move(tmp);
+        new (m_arr+m_size) T(std::move(tmp));
     }
     else
-        m_arr[m_size] = std::move(value);
+        new (m_arr+m_size) T(std::move(value));
     m_size++;
 }
 
 template <typename T>
 constexpr void My_Vector<T>::pop_back() {
     assert(m_size > 0); // empty() should throw
-    m_arr[m_size - 1] = T();
+    m_arr[m_size - 1].~T();
     m_size--;
 }
 
 template <typename T>
 constexpr void My_Vector<T>::clear() noexcept {
-    for (size_type i{}; i < m_size; ++i)
-        m_arr[i] = T();
+    for (size_type i{m_size}; i > 0; --i)
+        m_arr[i - 1].~T();
     m_size = 0;
 }
 
@@ -276,23 +397,35 @@ constexpr void My_Vector<T>::resize( size_type count ) {
         else
             reserve(count);
     }
-    if ( count > m_size )
-        for (size_type i{m_size}; i < count; ++i)
-            m_arr[i] = T();
+    if ( count > m_size ) {
+        size_type c{};
+        try {
+            for (size_type i{m_size}; i < count; ++i) {
+                new (m_arr + i) T();
+                ++c;
+            }
+        } catch (...) {
+            for (size_type j{m_size + c}; j > m_size; --j)
+                m_arr[j - 1].~T();
+            throw;
+        }
+    }
     else if ( count < m_size )
-        for (size_type i{count}; i < m_size; ++i)
-            m_arr[i] = T();
+        for (size_type i{m_size}; i > count; --i)
+            m_arr[i - 1].~T();
     m_size = count;
 }
 
+// template <typename T>
+// constexpr void My_Vector<T>::resize( size_type count, const value_type& value) {
+
+// }
+
+// NOTES:
+// std::construct_at / std:allocator<T> support constexpr
+
 /*
  * TODO
- *
- * 2. Growth (~1 h)
- *    - reserve(n), push_back(const T&), push_back(T&&), pop_back(), clear(), resize(n)
- *    - Growth factor 2; handle capacity 0
- *    - Edge case: v.push_back(v[0]) during reallocation
- *      (reference into old buffer -> copy value before freeing)
  *
  * 3. Separate allocation from construction (~2 h)  <-- the important one
  *    - Raw memory via ::operator new / std::allocator<T> instead of new T[n]
