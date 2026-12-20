@@ -283,58 +283,66 @@ void My_Vector<T>::assign(size_type count, const T& value) {
 
 template <typename T>
 void My_Vector<T>::assign(std::initializer_list<T> ilist) {
-    size_type count{ilist.size()};
-
-    if (count <= m_capacity) {
-        size_type live = std::min(m_size, count);
-
-        for (size_type i{}; i < live; ++i)
-            m_arr[i] = *(ilist.begin() + i);
-
-        if (count > m_size) {
-            size_type i{m_size};
-            try {
-                for (; i < count; ++i)
-                    new (m_arr + i) T(*(ilist.begin() + i));
-            } catch (...) {
-                for (size_type j{i}; j > m_size; --j)
-                    m_arr[j - 1].~T();
-                throw;
-            }
-        } else {
-            for (size_type i{m_size}; i > count; --i)
-                m_arr[i - 1].~T();
-        }
-    }
-    else {
-        void* raw = ::operator new(count * sizeof(T));
-        T* new_arr = static_cast<T*>(raw);
-        size_type i{};
-        try {
-            for (const T& x : ilist) {
-                new (new_arr + i) T(x);
-                i++;
-            }
-        } catch (...) {
-            for (size_type j{i}; j > 0; --j)
-                new_arr[j - 1].~T();
-            ::operator delete (raw);
-            throw;
-        }
-        for (size_type l{}; l < m_size; ++l)
-            m_arr[l].~T();
-        ::operator delete(m_arr);
-        m_arr = new_arr;
-        m_capacity = count;
-    }
-    m_size = count;
+    assign(ilist.begin(), ilist.end());
 }
 
-// Implement after push_back
-// template <typename T>
-// template <std::input_iterator InputIt>
-// void My_Vector<T>::assign([[ maybe_unused ]] InputIt first, [[ maybe_unused ]] InputIt last) {
-// }
+template <typename T>
+template <std::input_iterator InputIt>
+void My_Vector<T>::assign( InputIt first,  InputIt last) {
+    if constexpr (std::forward_iterator<InputIt>) {
+        size_type n = static_cast<size_type>(std::distance(first, last));
+        if (n > max_size())
+            throw std::length_error("My_Vector::assign: size exceeds max_size()");
+
+        if (n > m_capacity) {
+            void* raw = ::operator new(n * sizeof(T));
+            T* new_arr = static_cast<T*>(raw);
+            size_type i{};
+            try {
+                for (; first != last; ++first, ++i)
+                    new (new_arr + i) T(*first);
+            } catch (...) {
+                for (size_type j{i}; j > 0; --j)
+                    new_arr[j - 1].~T();
+                ::operator delete(raw);
+                throw;
+            }
+
+            for (size_type l{m_size}; l > 0; --l)
+                m_arr[l - 1].~T();
+            ::operator delete(m_arr);
+            m_arr = new_arr;
+            m_capacity = n;
+        }
+        else {
+            size_type live = std::min(n, m_size);
+
+            for (size_type i{}; i < live; ++i, ++first)
+                m_arr[i] = *first;
+
+            if (n > m_size) {
+                size_type i{m_size};
+                try {
+                    for (; first != last; ++first, ++i)
+                        new(m_arr + i) T(*first);
+                } catch (...) {
+                    for (size_type j{i}; j > m_size; --j)
+                        m_arr[j - 1].~T();
+                    throw;
+                }
+            } else {
+                for (size_type i{m_size}; i > n; --i)
+                    m_arr[i - 1].~T();
+            }
+        }
+        m_size = n;
+    }
+    else { // Unkown size
+        clear();
+        for (; first != last; ++first)
+            push_back(*first);
+    }
+}
 
 template <typename T>
 constexpr void My_Vector<T>::reserve(size_type new_cap) {
@@ -363,30 +371,12 @@ constexpr void My_Vector<T>::reserve(size_type new_cap) {
 
 template <typename T>
 constexpr void My_Vector<T>::push_back( const T& value ) {
-    if (m_capacity == 0)
-        reserve(1);
-    if (m_size == m_capacity) {
-        T tmp = value;
-        reserve(m_capacity * 2);
-        new (m_arr + m_size) T(tmp);
-    }
-    else
-        new (m_arr + m_size) T(value);
-    m_size++;
+    emplace_back(value);
 }
 
 template <typename T>
 constexpr void My_Vector<T>::push_back( T&& value ) {
-    if (m_capacity == 0)
-        reserve(1);
-    if (m_size == m_capacity) {
-        T tmp = std::move(value);
-        reserve(m_capacity * 2);
-        new (m_arr+m_size) T(std::move(tmp));
-    }
-    else
-        new (m_arr+m_size) T(std::move(value));
-    m_size++;
+    emplace_back(std::move(value));
 }
 
 template <typename T>
