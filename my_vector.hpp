@@ -215,7 +215,21 @@ public:
     }
 
     template <class... Args>
-    constexpr reference emplace_back( Args&&... args);
+    constexpr reference emplace_back( Args&&... args ) {
+        if (m_capacity == 0)
+            reserve(1);
+        if (m_size == m_capacity) {
+            T obj = T(std::forward<Args>(args)...);
+            reserve(m_capacity * 2);
+            new (m_arr + m_size) T(std::move(obj)); // Ownership
+        }
+        else
+            new (m_arr + m_size) T(std::forward<Args>(args)...);
+
+        T& re = m_arr[m_size];
+        m_size++;
+        return re;
+    }
 };
 
 template <typename T>
@@ -426,18 +440,6 @@ constexpr void My_Vector<T>::resize( size_type count ) {
 
 /*
  * TODO
- *
- * 3. Separate allocation from construction (~2 h)  <-- the important one
- *    - Raw memory via ::operator new / std::allocator<T> instead of new T[n]
- *    - Placement new (std::construct_at) / std::destroy_at, only on [0, size)
- *    - std::uninitialized_copy / uninitialized_fill in ctors
- *      (fixes leak when T's copy throws mid-construction)
- *    - std::move_if_noexcept during reallocation
- *    - Test with a type that has NO default ctor and counts ctor/dtor calls
- *      (every construction must have exactly one destruction)
- *
- * 4. emplace_back (~30 min)
- *    - Variadic template + std::forward, construct in place
  *
  * 5. Tests + ASan (~30 min)
  *    - Rerun everything under -fsanitize=address,undefined
